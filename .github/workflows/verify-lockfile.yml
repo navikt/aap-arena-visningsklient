@@ -1,0 +1,49 @@
+name: Verify actions.lock
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gh-actions-lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh extension install github/gh-actions-lock --pin v0.5.1
+      - name: Verify actions.lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # aquasecurity har IP-allowlist, så runneren får ikke lese trivy-actions
+        # som nais/docker-build-push bruker. Kun denne kjente feilen ignoreres.
+        run: |
+          set +e
+          gh actions-lock --verify --json > result.json
+          status=$?
+          set -e
+          if [ "$status" -gt 1 ]; then
+            exit "$status"
+          fi
+          blocking=$(jq '[.findings[]
+            | select(.severity == "error")
+            | select((.category == "repo-unavailable" and ((.dependency // "") | contains("aquasecurity/"))) | not)]' result.json)
+          ignored=$(jq '[.findings[]
+            | select(.severity == "error" and .category == "repo-unavailable" and ((.dependency // "") | contains("aquasecurity/")))
+            | .dependency] | unique' result.json)
+          echo "Ignorerte kjente feil: $ignored"
+          if [ "$(echo "$blocking" | jq length)" -gt 0 ]; then
+            echo "$blocking" | jq .
+            exit 1
+          fi
+          echo "actions.lock er gyldig"
